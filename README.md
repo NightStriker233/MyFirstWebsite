@@ -75,6 +75,13 @@ npx vercel dev
 纯静态预览可以直接打开 HTML 或使用任意静态服务器，但博客、统计和剪贴板接口需要
 `vercel dev`（或部署到 Vercel）才能工作。
 
+### 静态资源缓存
+
+页面里的本地 JS / CSS 地址带有 `?v=…` 版本号，`vercel.json` 也将它们的
+`Cache-Control` 设为 `public, max-age=0, must-revalidate`。这样更新脚本后，浏览器会先校验
+HTML 和静态资源，不会出现“新 HTML 配旧脚本”导致后续工具初始化中断的问题。以后修改这些
+本地资源时，请同步更新 HTML 中的 `?v=` 版本号。
+
 ## 测试
 
 ```bash

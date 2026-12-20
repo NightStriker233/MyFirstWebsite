@@ -1,5 +1,38 @@
-{ "version": 2, "rewrites": [
-  { "source": "/c/:code", "destination": "/api/clips?code=:code" },
-  { "source": "/SeatAllocation", "destination": "/SeatAllocation.html" },
-  { "source": "/admin", "destination": "/admin.html" }
-] }
+{
+  "version": 2,
+  "rewrites": [
+    { "source": "/c/:code", "destination": "/api/clips?code=:code" },
+    { "source": "/SeatAllocation", "destination": "/SeatAllocation.html" },
+    { "source": "/admin", "destination": "/admin.html" }
+  ],
+  "headers": [
+    {
+      "source": "/style.css",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    },
+    {
+      "source": "/script.js",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    },
+    {
+      "source": "/blog.js",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    },
+    {
+      "source": "/tools.js",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    },
+    {
+      "source": "/tools-core.js",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    },
+    {
+      "source": "/admin.js",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    },
+    {
+      "source": "/seat-allocation.js",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    }
+  ]
+}

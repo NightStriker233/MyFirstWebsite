@@ -83,7 +83,7 @@ test('admin login page, session endpoints and /admin rewrite are wired', () => {
   assert.ok(adminHtml.includes('id="loginForm"'));
   assert.ok(adminHtml.includes('id="adminPassword"'));
   assert.ok(adminHtml.includes('type="password"'));
-  assert.ok(adminHtml.includes('src="admin.js"'));
+  assert.ok(/src="admin\.js\?v=[^"]+"/.test(adminHtml));
   assert.ok(adminJs.includes("fetch('/api/auth'"));
   assert.ok(adminJs.includes("action: 'login'"));
   assert.ok(adminJs.includes("action: 'logout'"));
@@ -122,4 +122,29 @@ test('package scripts expose a cross-platform test entry', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.scripts.test, 'node tests/run-all.cjs');
   assert.ok(pkg.dependencies.pg);
+});
+
+test('local scripts and styles are cache-busted and revalidate after deploys', () => {
+  const version = '20261220a';
+  const expectations = {
+    'index.html': ['style.css?v=' + version, 'script.js?v=' + version],
+    'blog.html': ['style.css?v=' + version, 'blog.js?v=' + version],
+    'tools.html': ['style.css?v=' + version, 'tools-core.js?v=' + version, 'tools.js?v=' + version],
+    'SeatAllocation.html': ['style.css?v=' + version, 'seat-allocation.js?v=' + version],
+    'admin.html': ['style.css?v=' + version, 'admin.js?v=' + version]
+  };
+  for (const [file, assets] of Object.entries(expectations)) {
+    for (const asset of assets) assert.ok(read(file).includes(asset), file + ' missing ' + asset);
+  }
+  const vercel = JSON.parse(read('vercel.json'));
+  const headerSources = vercel.headers.map((h) => h.source);
+  for (const asset of ['/tools.js', '/tools-core.js', '/style.css', '/blog.js', '/admin.js', '/script.js', '/seat-allocation.js']) {
+    assert.ok(headerSources.includes(asset), 'missing cache header for ' + asset);
+    const entry = vercel.headers.find((h) => h.source === asset);
+    const cacheControl = entry.headers.find((h) => h.key === 'Cache-Control').value;
+    assert.match(cacheControl, /max-age=0/);
+    assert.match(cacheControl, /must-revalidate/);
+  }
+  // CodeMirror CDN 失败时只应影响运行代码，不能中断后面的表格工具初始化
+  assert.ok(read('tools.js').includes("typeof CodeMirror === 'undefined'"));
 });

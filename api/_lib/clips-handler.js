@@ -41,7 +41,7 @@ export function wrapHTML(title, body) {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${escapeHtml(title)}</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=20261220a">
 </head>
 <body style="background:#FBFAF6;color:#3B3A34;font-family:'Noto Sans SC','PingFang SC','Microsoft YaHei',system-ui,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center">
   <div style="max-width:680px;width:90%;background:transparent;border:1px solid #D8D3C5;border-radius:2px;padding:36px 40px">

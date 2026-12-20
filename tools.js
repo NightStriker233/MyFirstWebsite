@@ -189,22 +189,45 @@ document.querySelectorAll('.tools-tab').forEach(tab => {
 //  ▶ 在线代码运行器（Wandbox API）
 // ============================================================
 (function () {
+  const runnerBtn = document.getElementById('runnerBtn');
+  const runnerStatus = document.getElementById('runnerStatus');
+  const runnerOutput = document.getElementById('runnerOutput');
+
+  function showRunnerUnavailable() {
+    runnerStatus.textContent = '编辑器加载失败';
+    runnerBtn.disabled = false;
+    runnerOutput.innerHTML = '<p style="color:#DC2626">代码编辑器加载失败，请刷新页面或检查网络后重试。</p>';
+    runnerBtn.addEventListener('click', () => {
+      runnerOutput.innerHTML = '<p style="color:#DC2626">代码编辑器加载失败，请刷新页面或检查网络后重试。</p>';
+    });
+  }
+
+  // CodeMirror 来自 CDN。它加载失败时只停用代码运行器，不能中断后面的表格工具初始化。
+  if (typeof CodeMirror === 'undefined') { showRunnerUnavailable(); return; }
+
   const wandboxMap = {
     cpp: 'gcc-head',
     python: 'cpython-3.12.0'
   };
 
   // CodeMirror 编辑器
-  const editor = CodeMirror(document.getElementById('runnerEditor'), {
-    value: '#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n  int a, b;\n  cin >> a >> b;\n  cout << a + b << endl;\n  return 0;\n}\n',
-    mode: 'text/x-c++src',
-    theme: 'material-darker',
-    lineNumbers: true,
-    indentUnit: 4,
-    tabSize: 4,
-    matchBrackets: true,
-    autoCloseBrackets: true
-  });
+  let editor;
+  try {
+    editor = CodeMirror(document.getElementById('runnerEditor'), {
+      value: '#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n  int a, b;\n  cin >> a >> b;\n  cout << a + b << endl;\n  return 0;\n}\n',
+      mode: 'text/x-c++src',
+      theme: 'material-darker',
+      lineNumbers: true,
+      indentUnit: 4,
+      tabSize: 4,
+      matchBrackets: true,
+      autoCloseBrackets: true
+    });
+  } catch (err) {
+    console.error('CodeMirror init failed:', err);
+    showRunnerUnavailable();
+    return;
+  }
   // 不用 setSize，由 CSS 控制尺寸，避免隐藏状态下塌缩为 0
 
   // 语言切换
