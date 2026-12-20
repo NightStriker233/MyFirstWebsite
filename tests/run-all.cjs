@@ -4,4 +4,5 @@ require('../seat-allocation.test.cjs');
 require('./api-handlers.test.cjs');
 require('./tools-core.test.cjs');
 require('./blog-ui.test.cjs');
+require('./admin-ui.test.cjs');
 require('./pages.test.cjs');

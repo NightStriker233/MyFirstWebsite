@@ -1,5 +1,4 @@
-import { isPasswordConfigured, verifyPassword } from "./auth.js";
-import { createRateLimiter, getClientKey } from "./rate-limit.js";
+import { getSessionToken, isSameOriginRequest } from "./sessions.js";
 
 export function normalizePostPayload(body) {
   const title = typeof body?.title === "string" ? body.title.trim() : "";
@@ -17,14 +16,9 @@ export function parsePostId(value) {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-function setCors(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-}
-
-export function createPostsHandler({ pool, env = process.env, limiter = createRateLimiter() } = {}) {
+export function createPostsHandler({ pool, sessions } = {}) {
   if (!pool) throw new Error("posts handler requires a database pool");
+  if (!sessions) throw new Error("posts handler requires a session store");
 
   let schemaReady = null;
   async function setupSchema() {
@@ -45,25 +39,14 @@ export function createPostsHandler({ pool, env = process.env, limiter = createRa
   }
 
   return async function handler(req, res) {
-    setCors(res);
-    if (req.method === "OPTIONS") return res.status(200).end();
+    if (req.method === "OPTIONS") return res.status(204).end();
     try {
-      // 写操作先鉴权再访问数据库；密码只从请求体读取，不再接受 URL 中的 ?password=。
+      // 写操作只认管理会话 Cookie，并且必须是同源浏览器请求。
       if (req.method !== "GET") {
-        if (!isPasswordConfigured(env.BLOG_PASSWORD)) {
-          return res.status(503).json({ error: "服务端未配置管理密码" });
-        }
-        const clientKey = getClientKey(req);
-        const retryAfter = limiter.retryAfterSeconds(clientKey);
-        if (retryAfter > 0) {
-          res.setHeader("Retry-After", String(retryAfter));
-          return res.status(429).json({ error: "密码错误次数过多，请稍后再试" });
-        }
-        if (!verifyPassword(req.body?.password, env.BLOG_PASSWORD)) {
-          limiter.recordFailure(clientKey);
-          return res.status(401).json({ error: "密码错误" });
-        }
-        limiter.reset(clientKey);
+        if (!isSameOriginRequest(req)) return res.status(403).json({ error: "请求来源不合法" });
+        const token = getSessionToken(req);
+        const session = token ? await sessions.getSession(token) : null;
+        if (!session) return res.status(401).json({ error: "请先登录" });
       }
 
       await ensureSchema();

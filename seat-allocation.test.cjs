@@ -21,7 +21,10 @@ global.alert = (m) => alerts.push(m);
 global.document = { getElementById: (id) => els[id], createElement: (t) => makeEl(t), querySelectorAll: () => [], addEventListener: () => {}, execCommand: () => true, body: makeEl('body') };
 global.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
 Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async () => {} } }, configurable: true });
-global.URL = { createObjectURL: () => 'blob:m', revokeObjectURL: () => {} };
+const NativeURL = global.URL;
+global.URL = class extends NativeURL {};
+global.URL.createObjectURL = () => 'blob:m';
+global.URL.revokeObjectURL = () => {};
 global.window = { location: { search: '', pathname: '/SeatAllocation.html', origin: 'https://nightstriker.top' } };
 
 /* ---------------- 加载生产代码 + 注册测试 ---------------- */

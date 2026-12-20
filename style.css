@@ -640,6 +640,30 @@ a { color: inherit; }
 
 .blog-editor-actions { display: flex; gap: 8px; margin-top: 12px; }
 
+/* ===== 管理登录 ===== */
+.admin-note {
+  font-size: 0.86rem;
+  color: var(--muted);
+  line-height: 1.9;
+  margin-bottom: 16px;
+}
+
+.admin-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0 14px;
+  font-size: 0.84rem;
+  line-height: 1.7;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.admin-check input {
+  margin-top: 5px;
+  accent-color: var(--accent);
+}
+
 /* ===== 密码弹窗 ===== */
 .password-overlay {
   position: fixed;

@@ -19,13 +19,28 @@ const detailView = document.getElementById('detailView');
 const postsList = document.getElementById('postsList');
 const showEditorBtn = document.getElementById('showEditorBtn');
 
-let authPassword = localStorage.getItem('blog_key') || '';
+let isAuthenticated = false;
+let authChecked = false;
 let editingPostId = null; // null = 新建, number = 编辑
 
-// 密码失效：清除本地凭证并收起编辑入口
+// 会话状态只保存在 HttpOnly Cookie 中，前端只查询“是否已登录”。
+async function checkSession() {
+  try {
+    const res = await fetch('/api/auth', { cache: 'no-store', credentials: 'same-origin' });
+    const data = await res.json();
+    isAuthenticated = res.ok && data.authenticated === true;
+  } catch (err) {
+    isAuthenticated = false;
+  }
+  authChecked = true;
+  showEditorBtn.style.display = isAuthenticated ? 'inline-flex' : 'none';
+  return isAuthenticated;
+}
+
+// 会话失效：收起编辑入口并提示重新登录
 function clearAuth(message) {
-  authPassword = '';
-  localStorage.removeItem('blog_key');
+  isAuthenticated = false;
+  authChecked = true;
   showEditorBtn.style.display = 'none';
   const feedback = document.getElementById('editorFeedback');
   feedback.textContent = message;
@@ -33,12 +48,8 @@ function clearAuth(message) {
   feedback.style.display = 'block';
 }
 
-// 如果有 key → 显示管理按钮；没有 → 隐藏
-if (authPassword) {
-  showEditorBtn.style.display = 'inline-flex';
-} else {
-  showEditorBtn.style.display = 'none';
-}
+// 登录状态确认前不显示编辑入口
+showEditorBtn.style.display = 'none';
 
 // ---- Markdown + LaTeX 渲染 ----
 function renderContent(text) {
@@ -190,8 +201,9 @@ async function loadPostDetail(id) {
       <div class="post-full-meta">发布于 ${formatDate(post.created_at)}${post.updated_at !== post.created_at ? ' · 更新于 ' + formatDate(post.updated_at) : ''}</div>
       <div class="post-full-content">${renderContent(post.content)}</div>
     `;
-    // 如果有密码，显示编辑按钮
-    if (authPassword) {
+    // 已登录时才显示编辑按钮
+    if (!authChecked) await checkSession();
+    if (isAuthenticated) {
       const btnRow = document.createElement('div');
       btnRow.className = 'blog-post-actions';
       btnRow.style.marginTop = '24px';
@@ -283,19 +295,21 @@ async function savePost() {
     if (editingPostId) {
       res = await fetch(POSTS_API, {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: editingPostId, title, content, tags, password: authPassword })
+        body: JSON.stringify({ id: editingPostId, title, content, tags })
       });
     } else {
       res = await fetch(POSTS_API, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, content, tags, password: authPassword })
+        body: JSON.stringify({ title, content, tags })
       });
     }
     const data = await res.json();
     if (res.status === 401) {
-      clearAuth('密码错误或已失效，请通过管理链接重新进入后再试');
+      clearAuth('登录已过期，请前往 /admin 重新登录后刷新本页');
       return;
     }
     if (!res.ok) throw new Error(data.error || '保存失败');
@@ -317,13 +331,14 @@ async function deletePost() {
   try {
     const res = await fetch(POSTS_API, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: editingPostId, password: authPassword })
+      body: JSON.stringify({ id: editingPostId })
     });
     const data = await res.json();
     if (res.status === 401) {
-      clearAuth('密码错误或已失效，请通过管理链接重新进入后再试');
-      alert('密码错误或已失效，请重新登录');
+      clearAuth('登录已过期，请前往 /admin 重新登录后刷新本页');
+      alert('登录已过期，请重新登录');
       showList();
       return;
     }
@@ -360,7 +375,10 @@ function formatDate(dateStr) {
 }
 
 // ---- 初始化 ----
-document.addEventListener('DOMContentLoaded', loadPosts);
+document.addEventListener('DOMContentLoaded', () => {
+  loadPosts();
+  checkSession();
+});
 
 // ---- 文章目录生成 ----
 function generateTOC(container) {

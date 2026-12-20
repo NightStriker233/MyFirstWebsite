@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>管理登录 — NightStriker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <nav class="navbar">
+    <div class="container nav-container">
+      <a href="index.html" class="nav-logo"><img src="favicon.png" alt="">NightStriker</a>
+      <div class="nav-links">
+        <a href="index.html#about">关于</a>
+        <a href="blog.html">博客</a>
+        <a href="tools.html">工具箱</a>
+        <a href="SeatAllocation.html">座位分配</a>
+      </div>
+    </div>
+  </nav>
+
+  <section class="blog-section">
+    <div class="container" style="max-width:520px">
+
+      <div id="loginView" style="display:none">
+        <div class="blog-header">
+          <h1>管理登录</h1>
+        </div>
+        <div class="blog-editor">
+          <h3>进入博客编辑模式</h3>
+          <p class="admin-note">登录后可在博客页写文章、编辑或删除文章。登录状态保存在 HttpOnly Cookie 中，页面脚本无法读取。</p>
+          <form id="loginForm" novalidate>
+            <div class="form-group">
+              <label class="tool-label" for="adminPassword">管理密码</label>
+              <input type="password" id="adminPassword" class="form-input" autocomplete="current-password" required>
+            </div>
+            <label class="admin-check">
+              <input type="checkbox" id="adminRemember" checked>
+              <span>记住此设备 7 天（取消后仅当前浏览器会话有效，最长 12 小时）</span>
+            </label>
+            <div class="blog-editor-actions">
+              <button type="submit" id="adminLoginBtn" class="btn btn-primary">登录</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div id="sessionView" style="display:none">
+        <div class="blog-header">
+          <h1>已登录</h1>
+        </div>
+        <div class="blog-editor">
+          <h3>管理会话</h3>
+          <p class="admin-note">当前浏览器已登录，可以进入博客编辑文章。</p>
+          <p class="admin-note" id="adminExpiry"></p>
+          <div class="blog-editor-actions" style="flex-wrap:wrap">
+            <a href="blog.html" class="btn btn-primary" style="text-decoration:none">进入博客</a>
+            <button type="button" id="adminLogoutBtn" class="btn-secondary">退出登录</button>
+          </div>
+        </div>
+      </div>
+
+      <p id="checkingNote" class="admin-note">正在检查登录状态……</p>
+      <div id="adminFeedback" class="form-feedback" role="status" aria-live="polite" style="display:none"></div>
+
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <p>© 2026 NightStriker</p>
+    </div>
+  </footer>
+
+  <script src="admin.js"></script>
+</body>
+</html>

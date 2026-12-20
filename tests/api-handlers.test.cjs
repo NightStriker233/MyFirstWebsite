@@ -1,6 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 
 const importLib = (name) => import(`../api/_lib/${name}`);
 
@@ -35,6 +36,29 @@ function postPool(overrides = {}) {
   return pool;
 }
 
+const SITE_ORIGIN = 'https://www.nightstriker.top';
+const SITE_HOST = 'www.nightstriker.top';
+const VALID_SESSION_TOKEN = 'valid-session-token-1234567890abcdef';
+
+function sameOriginHeaders(extra = {}) {
+  return {
+    origin: SITE_ORIGIN,
+    host: SITE_HOST,
+    'x-forwarded-proto': 'https',
+    'x-forwarded-for': '10.0.0.1',
+    ...extra
+  };
+}
+
+function fakeSessions(validToken = VALID_SESSION_TOKEN) {
+  const store = new Map([[validToken, { expiresAt: new Date('2026-12-31T00:00:00.000Z') }]]);
+  return {
+    store,
+    async getSession(token) { return store.get(token) || null; },
+    async destroySession(token) { store.delete(token); }
+  };
+}
+
 test('posts: payload validation rejects non-string values instead of throwing', async () => {
   const { normalizePostPayload, parsePostId } = await importLib('posts-handler.js');
   assert.equal(normalizePostPayload({ title: 123, content: 'x' }).error, '请填写标题和内容');
@@ -47,81 +71,254 @@ test('posts: payload validation rejects non-string values instead of throwing', 
   assert.equal(parsePostId('42'), 42);
 });
 
-test('posts: write operations fail closed when BLOG_PASSWORD is missing', async () => {
-  const { createPostsHandler } = await importLib('posts-handler.js');
-  let dbTouched = false;
-  const pool = { async connect() { dbTouched = true; throw new Error('DB must not be touched'); } };
-  const handler = createPostsHandler({ pool, env: {} });
-  for (const password of ['', '110206']) {
-    const res = makeRes();
-    await handler({ method: 'POST', headers: {}, body: { title: 't', content: 'c', password } }, res);
-    assert.equal(res.statusCode, 503);
-    assert.equal(res.body.error, '服务端未配置管理密码');
-  }
-  assert.equal(dbTouched, false);
-});
-
-test('posts: URL query password is not accepted; body password works; GET stays public', async () => {
+test('posts: writes require a valid same-origin session; GET stays public', async () => {
   const { createPostsHandler } = await importLib('posts-handler.js');
   const pool = postPool({
     'FROM posts ORDER BY created_at DESC LIMIT 50': { rows: [{ id: 1, title: 'hello' }] },
     'INSERT INTO posts': (params) => ({ rows: [{ id: 2, title: params[0], content: params[1], tags: params[2], created_at: 'now' }] })
   });
-  const handler = createPostsHandler({ pool, env: { BLOG_PASSWORD: 'strong-password' } });
+  const sessions = fakeSessions();
+  const handler = createPostsHandler({ pool, sessions });
 
   const listRes = makeRes();
   await handler({ method: 'GET', query: {}, headers: {} }, listRes);
   assert.equal(listRes.statusCode, 200);
   assert.equal(listRes.body.posts[0].title, 'hello');
+  assert.equal(listRes.headers['access-control-allow-origin'], undefined, 'public wildcard CORS should be gone');
 
-  const queryOnly = makeRes();
-  await handler({ method: 'POST', query: { password: 'strong-password' }, body: { title: 't', content: 'c' }, headers: {} }, queryOnly);
-  assert.equal(queryOnly.statusCode, 401);
+  // 旧的密码字段不再能直接写文章（即使值完全正确）。
+  const legacy = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders(), body: { title: 't', content: 'c', password: 'strong-password' } }, legacy);
+  assert.equal(legacy.statusCode, 401);
+  assert.equal(legacy.body.error, '请先登录');
+
+  // 有 Cookie 但来源不是同源，拒绝。
+  const missingOrigin = makeRes();
+  await handler({ method: 'POST', headers: { cookie: 'nx_admin_session=' + VALID_SESSION_TOKEN }, body: { title: 't', content: 'c' } }, missingOrigin);
+  assert.equal(missingOrigin.statusCode, 403);
+  assert.equal(missingOrigin.body.error, '请求来源不合法');
+
+  const evilOrigin = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders({ origin: 'https://evil.example', cookie: 'nx_admin_session=' + VALID_SESSION_TOKEN }), body: { title: 't', content: 'c' } }, evilOrigin);
+  assert.equal(evilOrigin.statusCode, 403);
+
+  const wrongToken = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders({ cookie: 'nx_admin_session=not-a-real-token-1234567890abcdef' }), body: { title: 't', content: 'c' } }, wrongToken);
+  assert.equal(wrongToken.statusCode, 401);
 
   const created = makeRes();
-  await handler({ method: 'POST', headers: { 'x-forwarded-for': '10.0.0.1' }, body: { title: 't', content: 'c', password: 'strong-password' } }, created);
+  await handler({
+    method: 'POST',
+    headers: sameOriginHeaders({ cookie: 'nx_admin_session=' + VALID_SESSION_TOKEN }),
+    body: { title: 't', content: 'c', tags: 'OI' }
+  }, created);
   assert.equal(created.statusCode, 201);
   assert.equal(created.body.post.id, 2);
-});
-
-test('posts: wrong password is rate limited and a successful login resets the counter', async () => {
-  const { createPostsHandler } = await importLib('posts-handler.js');
-  const { createRateLimiter } = await importLib('rate-limit.js');
-  let time = 1_000_000;
-  const limiter = createRateLimiter({ maxFailures: 2, windowMs: 60_000, now: () => time });
-  const pool = postPool({ 'INSERT INTO posts': () => ({ rows: [{ id: 1 }] }) });
-  const handler = createPostsHandler({ pool, env: { BLOG_PASSWORD: 'strong-password' }, limiter });
-  const req = { method: 'POST', headers: { 'x-forwarded-for': '10.0.0.2' }, body: { title: 't', content: 'c' } };
-
-  for (let i = 0; i < 2; i++) {
-    const res = makeRes();
-    await handler({ ...req, body: { ...req.body, password: 'wrong' } }, res);
-    assert.equal(res.statusCode, 401);
-  }
-  const blocked = makeRes();
-  await handler({ ...req, body: { ...req.body, password: 'strong-password' } }, blocked);
-  assert.equal(blocked.statusCode, 429);
-  assert.ok(Number(blocked.headers['retry-after']) >= 1);
-
-  time += 60_001;
-  const ok = makeRes();
-  await handler({ ...req, body: { ...req.body, password: 'strong-password' } }, ok);
-  assert.equal(ok.statusCode, 201);
-
-  const wrongAgain = makeRes();
-  await handler({ ...req, body: { ...req.body, password: 'wrong' } }, wrongAgain);
-  assert.equal(wrongAgain.statusCode, 401, 'successful login should reset consecutive failures');
 });
 
 test('posts: invalid payload types return 400 rather than 500', async () => {
   const { createPostsHandler } = await importLib('posts-handler.js');
   const pool = postPool({});
-  const handler = createPostsHandler({ pool, env: { BLOG_PASSWORD: 'strong-password' } });
+  const handler = createPostsHandler({ pool, sessions: fakeSessions() });
   for (const method of ['POST', 'PUT']) {
     const res = makeRes();
-    await handler({ method, headers: { 'x-forwarded-for': '10.0.0.3' }, body: { id: 1, title: 123, content: ['x'], password: 'strong-password' } }, res);
+    await handler({ method, headers: sameOriginHeaders({ cookie: 'nx_admin_session=' + VALID_SESSION_TOKEN }), body: { id: 1, title: 123, content: ['x'] } }, res);
     assert.equal(res.statusCode, 400);
   }
+});
+
+function memorySessions(clock) {
+  const store = new Map();
+  return {
+    store,
+    async createSession(ttlMs) {
+      const token = crypto.randomBytes(32).toString('base64url');
+      const expiresAt = new Date(clock.now + ttlMs);
+      store.set(token, { expiresAt, ttlMs });
+      return { token, expiresAt };
+    },
+    async getSession(token) {
+      const session = store.get(token);
+      if (!session) return null;
+      if (session.expiresAt.getTime() <= clock.now) { store.delete(token); return null; }
+      return { expiresAt: session.expiresAt };
+    },
+    async destroySession(token) { store.delete(token); }
+  };
+}
+
+test('auth: login creates an HttpOnly cookie session, GET checks it, logout revokes it', async () => {
+  const { createAuthHandler } = await importLib('auth-handler.js');
+  const clock = { now: 1_800_000_000_000 };
+  const sessions = memorySessions(clock);
+  const handler = createAuthHandler({ sessions, env: { BLOG_PASSWORD: 'strong-password' } });
+
+  const initial = makeRes();
+  await handler({ method: 'GET', headers: {} }, initial);
+  assert.equal(initial.statusCode, 200);
+  assert.deepEqual(initial.body, { authenticated: false });
+  assert.equal(initial.headers['cache-control'], 'no-store');
+
+  const crossSite = makeRes();
+  await handler({ method: 'POST', headers: { host: SITE_HOST, 'x-forwarded-proto': 'https', origin: 'https://evil.example' }, body: { action: 'login', password: 'strong-password' } }, crossSite);
+  assert.equal(crossSite.statusCode, 403);
+
+  const login = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders(), body: { action: 'login', password: 'strong-password', remember: true } }, login);
+  assert.equal(login.statusCode, 200);
+  const setCookie = login.headers['set-cookie'];
+  assert.match(setCookie, /^nx_admin_session=[A-Za-z0-9_-]{43};/);
+  for (const attr of ['Path=/', 'HttpOnly', 'Secure', 'SameSite=Strict', 'Max-Age=604800']) {
+    assert.ok(setCookie.includes(attr), 'cookie should include ' + attr);
+  }
+  const token = setCookie.split(';')[0].split('=')[1];
+  assert.ok(sessions.store.has(token));
+  assert.equal(sessions.store.get(token).ttlMs, 7 * 24 * 60 * 60 * 1000);
+  assert.equal(login.body.authenticated, true);
+
+  const check = makeRes();
+  await handler({ method: 'GET', headers: { cookie: 'theme=paper; nx_admin_session=' + token } }, check);
+  assert.equal(check.statusCode, 200);
+  assert.equal(check.body.authenticated, true);
+  assert.equal(check.body.expiresAt, new Date(clock.now + 7 * 24 * 60 * 60 * 1000).toISOString());
+
+  const logout = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders({ cookie: 'nx_admin_session=' + token }), body: { action: 'logout' } }, logout);
+  assert.equal(logout.statusCode, 200);
+  assert.ok(logout.headers['set-cookie'].includes('Max-Age=0'));
+  assert.ok(logout.headers['set-cookie'].includes('Expires=Thu, 01 Jan 1970 00:00:00 GMT'));
+  assert.equal(sessions.store.has(token), false);
+
+  const afterLogout = makeRes();
+  await handler({ method: 'GET', headers: { cookie: 'nx_admin_session=' + token } }, afterLogout);
+  assert.equal(afterLogout.body.authenticated, false);
+});
+
+test('auth: non-remembered login uses a browser-session cookie with a 12 hour server TTL', async () => {
+  const { createAuthHandler } = await importLib('auth-handler.js');
+  const clock = { now: 1_800_000_000_000 };
+  const sessions = memorySessions(clock);
+  const handler = createAuthHandler({ sessions, env: { BLOG_PASSWORD: 'strong-password' } });
+  const res = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders(), body: { action: 'login', password: 'strong-password', remember: false } }, res);
+  assert.equal(res.statusCode, 200);
+  const setCookie = res.headers['set-cookie'];
+  assert.ok(!setCookie.includes('Max-Age='), 'non-remembered login must not persist a Max-Age cookie');
+  const token = setCookie.split(';')[0].split('=')[1];
+  assert.equal(sessions.store.get(token).ttlMs, 12 * 60 * 60 * 1000);
+});
+
+test('auth: wrong password is rate limited and a successful login resets the counter', async () => {
+  const { createAuthHandler } = await importLib('auth-handler.js');
+  const { createRateLimiter } = await importLib('rate-limit.js');
+  let time = 1_000_000;
+  const limiter = createRateLimiter({ maxFailures: 2, windowMs: 60_000, now: () => time });
+  const clock = { now: 1_800_000_000_000 };
+  const sessions = memorySessions(clock);
+  const handler = createAuthHandler({ sessions, env: { BLOG_PASSWORD: 'strong-password' }, limiter });
+  const headers = sameOriginHeaders({ 'x-forwarded-for': '10.0.0.2' });
+
+  for (let i = 0; i < 2; i++) {
+    const res = makeRes();
+    await handler({ method: 'POST', headers, body: { action: 'login', password: 'wrong' } }, res);
+    assert.equal(res.statusCode, 401);
+  }
+  const blocked = makeRes();
+  await handler({ method: 'POST', headers, body: { action: 'login', password: 'strong-password' } }, blocked);
+  assert.equal(blocked.statusCode, 429);
+  assert.ok(Number(blocked.headers['retry-after']) >= 1);
+
+  time += 60_001;
+  const ok = makeRes();
+  await handler({ method: 'POST', headers, body: { action: 'login', password: 'strong-password' } }, ok);
+  assert.equal(ok.statusCode, 200);
+
+  const wrongAgain = makeRes();
+  await handler({ method: 'POST', headers, body: { action: 'login', password: 'wrong' } }, wrongAgain);
+  assert.equal(wrongAgain.statusCode, 401, 'successful login should reset consecutive failures');
+});
+
+test('auth: missing BLOG_PASSWORD fails closed and unknown actions are rejected', async () => {
+  const { createAuthHandler } = await importLib('auth-handler.js');
+  const clock = { now: 1_800_000_000_000 };
+  const sessions = memorySessions(clock);
+  const handler = createAuthHandler({ sessions, env: {} });
+  const missingConfig = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders(), body: { action: 'login', password: 'anything' } }, missingConfig);
+  assert.equal(missingConfig.statusCode, 503);
+  assert.equal(sessions.store.size, 0);
+
+  const unknown = makeRes();
+  await handler({ method: 'POST', headers: sameOriginHeaders(), body: { action: 'nope' } }, unknown);
+  assert.equal(unknown.statusCode, 400);
+});
+
+test('sessions: tokens are stored hashed in the database, expire and can be revoked', async () => {
+  const {
+    createSessionStore, hashSessionToken, buildSessionCookie, buildClearSessionCookie,
+    isSameOriginRequest, SESSION_COOKIE
+  } = await importLib('sessions.js');
+  assert.equal(SESSION_COOKIE, 'nx_admin_session');
+  let nowVal = 1_800_000_000_000;
+  const rows = new Map();
+  let schemaCalls = 0;
+  const pool = {
+    async connect() {
+      return {
+        async query(sql, params = []) {
+          const s = sql.trim().replace(/\s+/g, ' ');
+          if (/^CREATE TABLE/i.test(s)) { schemaCalls++; return { rows: [] }; }
+          if (/^CREATE INDEX/i.test(s)) return { rows: [] };
+          if (/^DELETE FROM admin_sessions WHERE expires_at <= \$1/i.test(s)) {
+            const cutoff = new Date(params[0]).getTime();
+            for (const [key, value] of rows) if (new Date(value.expires_at).getTime() <= cutoff) rows.delete(key);
+            return { rows: [] };
+          }
+          if (/^INSERT INTO admin_sessions/i.test(s)) { rows.set(params[0], { expires_at: params[1] }); return { rows: [] }; }
+          if (/^SELECT expires_at FROM admin_sessions WHERE token_hash = \$1/i.test(s)) {
+            const row = rows.get(params[0]);
+            return { rows: row ? [{ expires_at: row.expires_at }] : [] };
+          }
+          if (/^DELETE FROM admin_sessions WHERE token_hash = \$1/i.test(s)) { rows.delete(params[0]); return { rows: [] }; }
+          throw new Error('Unexpected session SQL: ' + s);
+        },
+        release() {}
+      };
+    }
+  };
+  const store = createSessionStore({ pool, now: () => nowVal });
+  const { token, expiresAt } = await store.createSession(60_000);
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(rows.has(token), false, 'raw token must never be stored');
+  assert.equal(rows.has(hashSessionToken(token)), true, 'stored key should be the SHA-256 token hash');
+  assert.equal(expiresAt.getTime(), nowVal + 60_000);
+  assert.equal(schemaCalls, 1, 'schema setup should be cached per store instance');
+
+  const found = await store.getSession(token);
+  assert.equal(found.expiresAt.getTime(), nowVal + 60_000);
+  assert.equal(await store.getSession('x'.repeat(43)), null);
+
+  nowVal += 60_001;
+  assert.equal(await store.getSession(token), null);
+  assert.equal(rows.size, 0, 'expired session row should be deleted');
+
+  const second = await store.createSession(10_000);
+  await store.destroySession(second.token);
+  assert.equal(await store.getSession(second.token), null);
+  assert.equal(schemaCalls, 1);
+
+  const cookie = buildSessionCookie('abc', { secure: true, maxAgeSeconds: 604800 });
+  assert.equal(cookie, 'nx_admin_session=abc; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=604800');
+  assert.ok(!buildSessionCookie('abc', { secure: false }).includes('Max-Age='));
+  assert.ok(!buildSessionCookie('abc', { secure: false }).includes('Secure'));
+  const cleared = buildClearSessionCookie({ secure: true });
+  assert.ok(cleared.includes('Max-Age=0') && cleared.includes('Secure') && cleared.includes('HttpOnly'));
+
+  const goodReq = { headers: { origin: SITE_ORIGIN, host: SITE_HOST, 'x-forwarded-proto': 'https' } };
+  assert.equal(isSameOriginRequest(goodReq), true);
+  assert.equal(isSameOriginRequest({ headers: { origin: 'https://evil.example', host: SITE_HOST } }), false);
+  assert.equal(isSameOriginRequest({ headers: { host: SITE_HOST } }), false);
+  assert.equal(isSameOriginRequest({ headers: { origin: 'http://www.nightstriker.top', host: SITE_HOST, 'x-forwarded-proto': 'https' } }), false);
 });
 
 function createFakeClipsPool(initialRows = [], nowValue = 1_800_000_000_000) {

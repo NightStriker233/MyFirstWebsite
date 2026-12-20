@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const blogSource = fs.readFileSync(path.join(__dirname, '..', 'blog.js'), 'utf8');
-const instrumented = blogSource + '\n;globalThis.__blogTest = { savePost: savePost, renderContent: renderContent, stripMarkdown: stripMarkdown };\n';
+const instrumented = blogSource + '\n;globalThis.__blogTest = { savePost: savePost, renderContent: renderContent, stripMarkdown: stripMarkdown, checkSession: checkSession, getState: () => ({ isAuthenticated: isAuthenticated, authChecked: authChecked }) };\n';
 
 function makeElement(tag) {
   let html = '';
@@ -36,9 +36,8 @@ function makeElement(tag) {
   return el;
 }
 
-function makeBlogHarness({ authKey = '' } = {}) {
+function makeBlogHarness() {
   const elements = new Map();
-  const store = new Map(authKey ? [['blog_key', authKey]] : []);
   const sanitizerCalls = [];
   const consoleErrors = [];
   const document = {
@@ -51,11 +50,6 @@ function makeBlogHarness({ authKey = '' } = {}) {
   const context = {
     console: { error: (...args) => consoleErrors.push(args.join(' ')), log() {} },
     document,
-    localStorage: {
-      getItem(key) { return store.has(key) ? store.get(key) : null; },
-      setItem(key, value) { store.set(key, String(value)); },
-      removeItem(key) { store.delete(key); }
-    },
     alert() {}, confirm() { return true; },
     setTimeout, clearTimeout,
     fetch: async () => { throw new Error('fetch not stubbed'); },
@@ -66,7 +60,7 @@ function makeBlogHarness({ authKey = '' } = {}) {
   };
   vm.createContext(context);
   vm.runInContext(instrumented, context, { filename: 'blog.js' });
-  return { context, elements, store, sanitizerCalls, consoleErrors, api: context.__blogTest };
+  return { context, elements, sanitizerCalls, consoleErrors, api: context.__blogTest };
 }
 
 test('blog renderContent passes marked output through DOMPurify and fails closed without it', () => {
@@ -84,30 +78,70 @@ test('blog renderContent passes marked output through DOMPurify and fails closed
   assert.ok(consoleErrors.length >= 1);
 });
 
-test('blog savePost clears stale credentials on 401 so the user can re-authenticate', async () => {
-  const { context, elements, store, api } = makeBlogHarness({ authKey: 'stale-key' });
-  assert.equal(elements.get('showEditorBtn')?.style.display, 'inline-flex');
-  context.fetch = async () => ({ ok: false, status: 401, json: async () => ({ error: '密码错误' }) });
+test('blog checkSession shows the editor entry only for an authenticated server session', async () => {
+  const { context, elements, api } = makeBlogHarness();
+  assert.equal(elements.get('showEditorBtn').style.display, 'none');
+  assert.equal(api.getState().isAuthenticated, false);
+  let request = null;
+  context.fetch = async (url, options = {}) => {
+    request = { url, options };
+    return { ok: true, status: 200, json: async () => ({ authenticated: true, expiresAt: '2026-12-31T00:00:00.000Z' }) };
+  };
+  assert.equal(await api.checkSession(), true);
+  assert.equal(request.url, '/api/auth');
+  assert.equal(request.options.cache, 'no-store');
+  assert.equal(request.options.credentials, 'same-origin');
+  assert.equal(elements.get('showEditorBtn').style.display, 'inline-flex');
+  assert.equal(api.getState().authChecked, true);
+
+  context.fetch = async () => ({ ok: true, status: 200, json: async () => ({ authenticated: false }) });
+  assert.equal(await api.checkSession(), false);
+  assert.equal(elements.get('showEditorBtn').style.display, 'none');
+  assert.equal(api.getState().isAuthenticated, false);
+});
+
+test('blog savePost sends no password and clears the stale session on 401', async () => {
+  const { context, elements, api } = makeBlogHarness();
+  context.fetch = async (url, options = {}) => {
+    if (url === '/api/auth') return { ok: true, status: 200, json: async () => ({ authenticated: true }) };
+    return { ok: false, status: 401, json: async () => ({ error: '请先登录' }) };
+  };
+  await api.checkSession();
+  assert.equal(elements.get('showEditorBtn').style.display, 'inline-flex');
+
+  let writeRequest = null;
+  context.fetch = async (url, options = {}) => {
+    writeRequest = { url, options };
+    return { ok: false, status: 401, json: async () => ({ error: '请先登录' }) };
+  };
   context.document.getElementById('postTitleInput').value = '标题';
   context.document.getElementById('postTagsInput').value = 'OI';
   context.document.getElementById('postContentInput').value = '正文';
   await api.savePost();
-  assert.equal(store.has('blog_key'), false, 'invalid password must be removed from localStorage');
+  assert.equal(writeRequest.url, '/api/posts');
+  assert.equal(writeRequest.options.method, 'POST');
+  assert.equal(writeRequest.options.credentials, 'same-origin');
+  const body = JSON.parse(writeRequest.options.body);
+  assert.deepEqual(body, { title: '标题', content: '正文', tags: 'OI' });
+  assert.equal('password' in body, false, 'write payload must not contain a password');
+  assert.equal(api.getState().isAuthenticated, false);
   assert.equal(elements.get('showEditorBtn').style.display, 'none');
-  assert.match(elements.get('editorFeedback').textContent, /密码错误或已失效/);
+  assert.match(elements.get('editorFeedback').textContent, /登录已过期.*\/admin/);
   assert.equal(elements.get('editorFeedback').style.display, 'block');
   assert.equal(elements.get('savePostBtn').disabled, false);
   assert.equal(elements.get('savePostBtn').textContent, '发布');
-  assert.equal(vm.runInContext('authPassword', context), '');
 });
 
-test('blog savePost keeps credentials when the failure is not an auth failure', async () => {
-  const { context, elements, store, api } = makeBlogHarness({ authKey: 'good-key' });
+test('blog savePost keeps the authenticated state when the failure is not an auth failure', async () => {
+  const { context, elements, api } = makeBlogHarness();
+  context.fetch = async () => ({ ok: true, status: 200, json: async () => ({ authenticated: true }) });
+  await api.checkSession();
+  assert.equal(api.getState().isAuthenticated, true);
   context.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: '服务器内部错误' }) });
   context.document.getElementById('postTitleInput').value = '标题';
   context.document.getElementById('postContentInput').value = '正文';
   await api.savePost();
-  assert.equal(store.get('blog_key'), 'good-key');
+  assert.equal(api.getState().isAuthenticated, true);
+  assert.equal(elements.get('showEditorBtn').style.display, 'inline-flex');
   assert.match(elements.get('editorFeedback').textContent, /服务器内部错误/);
-  assert.equal(vm.runInContext('authPassword', context), 'good-key');
 });

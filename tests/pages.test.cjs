@@ -61,8 +61,51 @@ test('blog loads a pinned DOMPurify before blog.js and uses per-page stats', () 
   assert.ok(!html.includes("'本页 ' + d.total"));
 });
 
+test('old key-query/localStorage admin flow is fully removed from blog files', () => {
+  const html = read('blog.html');
+  const js = read('blog.js');
+  for (const source of [html, js]) {
+    assert.ok(!source.includes('localStorage'));
+    assert.ok(!source.includes('blog_key'));
+    assert.ok(!source.includes('params.get(\'key\')'));
+  }
+  assert.ok(!html.includes('?key='));
+  assert.ok(!js.includes('authPassword'));
+  assert.ok(!/\bpassword\s*:/.test(js), 'blog write payloads must not include a password field');
+  assert.ok(js.includes("fetch('/api/auth'"));
+  assert.ok(js.includes("cache: 'no-store'"));
+});
+
+test('admin login page, session endpoints and /admin rewrite are wired', () => {
+  const adminHtml = read('admin.html');
+  const adminJs = read('admin.js');
+  const vercel = JSON.parse(read('vercel.json'));
+  assert.ok(adminHtml.includes('id="loginForm"'));
+  assert.ok(adminHtml.includes('id="adminPassword"'));
+  assert.ok(adminHtml.includes('type="password"'));
+  assert.ok(adminHtml.includes('src="admin.js"'));
+  assert.ok(adminJs.includes("fetch('/api/auth'"));
+  assert.ok(adminJs.includes("action: 'login'"));
+  assert.ok(adminJs.includes("action: 'logout'"));
+  assert.ok(!adminJs.includes('localStorage') && !adminJs.includes('sessionStorage'));
+  const rewrite = vercel.rewrites.find((r) => r.source === '/admin');
+  assert.ok(rewrite);
+  assert.equal(rewrite.destination, '/admin.html');
+  const authRoute = read('api/auth.js');
+  assert.ok(authRoute.includes('createAuthHandler'));
+  const sessions = read('api/_lib/sessions.js');
+  for (const token of ['HttpOnly', 'SameSite=Strict', 'Secure', 'Max-Age=0', 'timingSafeEqual']) {
+    assert.ok(sessions.includes(token) || read('api/_lib/auth.js').includes(token), 'missing session hardening: ' + token);
+  }
+  const postsHandler = read('api/_lib/posts-handler.js');
+  assert.ok(postsHandler.includes('sessions.getSession'));
+  assert.ok(postsHandler.includes('isSameOriginRequest'));
+  assert.ok(!postsHandler.includes('verifyPassword'));
+  assert.ok(!postsHandler.includes('BLOG_PASSWORD'));
+});
+
 test('no hard-coded fallback admin password or query-string password remains in API code', () => {
-  const files = ['api/posts.js', 'api/_lib/posts-handler.js', 'api/_lib/auth.js'];
+  const files = ['api/posts.js', 'api/auth.js', 'api/_lib/posts-handler.js', 'api/_lib/auth-handler.js', 'api/_lib/auth.js'];
   for (const file of files) {
     const source = read(file);
     assert.ok(!source.includes('110206'), file + ' still contains the old default password');
@@ -70,6 +113,9 @@ test('no hard-coded fallback admin password or query-string password remains in 
   }
   const auth = read('api/_lib/auth.js');
   assert.ok(auth.includes('timingSafeEqual'));
+  const authHandler = read('api/_lib/auth-handler.js');
+  assert.ok(authHandler.includes('verifyPassword'));
+  assert.ok(authHandler.includes('isSameOriginRequest'));
 });
 
 test('package scripts expose a cross-platform test entry', () => {
