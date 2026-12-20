@@ -22,6 +22,17 @@ const showEditorBtn = document.getElementById('showEditorBtn');
 let authPassword = localStorage.getItem('blog_key') || '';
 let editingPostId = null; // null = 新建, number = 编辑
 
+// 密码失效：清除本地凭证并收起编辑入口
+function clearAuth(message) {
+  authPassword = '';
+  localStorage.removeItem('blog_key');
+  showEditorBtn.style.display = 'none';
+  const feedback = document.getElementById('editorFeedback');
+  feedback.textContent = message;
+  feedback.className = 'form-feedback error';
+  feedback.style.display = 'block';
+}
+
 // 如果有 key → 显示管理按钮；没有 → 隐藏
 if (authPassword) {
   showEditorBtn.style.display = 'inline-flex';
@@ -56,7 +67,12 @@ function renderContent(text) {
     const rendered = marked.parse(block);
     html = html.replace('%%CODEBLOCK_' + i + '%%', rendered);
   });
-  return html;
+  // marked 允许原始 HTML，必须在写入 innerHTML 前统一清洗（KaTeX / highlight.js 的输出也会保留）。
+  if (typeof DOMPurify === 'undefined' || typeof DOMPurify.sanitize !== 'function') {
+    console.error('DOMPurify 未加载，已拒绝渲染文章 HTML');
+    return '<p class="katex-error">内容渲染组件加载失败，请刷新页面重试。</p>';
+  }
+  return DOMPurify.sanitize(html);
 }
 
 // 去掉 Markdown 标记，生成纯文本摘要
@@ -223,11 +239,21 @@ function openEditor(postId) {
     deleteBtn.style.display = 'inline-block';
     // 加载现有内容
     fetch(POSTS_API + '?id=' + postId)
-      .then(r => r.json())
+      .then(async r => {
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || '加载文章失败');
+        return data;
+      })
       .then(data => {
         titleInput.value = data.post.title;
         tagsInput.value = data.post.tags || '';
         contentInput.value = data.post.content;
+        contentInput.oninput();
+      })
+      .catch(err => {
+        feedback.textContent = err.message;
+        feedback.className = 'form-feedback error';
+        feedback.style.display = 'block';
       });
   } else {
     editorTitle.textContent = '写新文章';
@@ -268,16 +294,11 @@ async function savePost() {
       });
     }
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '保存失败');
-    if (data.error === '密码错误') {
-      authPassword = '';
-      localStorage.removeItem('blog_key');
-      showEditorBtn.style.display = 'none';
-      feedback.textContent = '密码错误，请通过管理链接重新登录';
-      feedback.className = 'form-feedback error';
-      feedback.style.display = 'block';
+    if (res.status === 401) {
+      clearAuth('密码错误或已失效，请通过管理链接重新进入后再试');
       return;
     }
+    if (!res.ok) throw new Error(data.error || '保存失败');
     showList();
   } catch (err) {
     feedback.textContent = err.message;
@@ -285,7 +306,7 @@ async function savePost() {
     feedback.style.display = 'block';
   } finally {
     btn.disabled = false;
-    btn.textContent = '发布文章';
+    btn.textContent = '发布';
   }
 }
 
@@ -300,6 +321,12 @@ async function deletePost() {
       body: JSON.stringify({ id: editingPostId, password: authPassword })
     });
     const data = await res.json();
+    if (res.status === 401) {
+      clearAuth('密码错误或已失效，请通过管理链接重新进入后再试');
+      alert('密码错误或已失效，请重新登录');
+      showList();
+      return;
+    }
     if (!res.ok) throw new Error(data.error || '删除失败');
     editingPostId = null;
     showList();
@@ -352,5 +379,3 @@ function generateTOC(container) {
   tocEl.style.display = 'block';
   document.querySelector('.post-detail-layout').classList.add('has-toc');
 }
-
-

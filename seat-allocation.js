@@ -225,18 +225,30 @@ function shuffle(arr) {
   return a;
 }
 
-// 按行优先收集座位「同桌组」（每 2 个相邻座位一组）
+// 收集某一行的「同桌组」：每两列为一张双人桌，过道（gap）是分组边界。
+// 不能只扫描 seat 单元格，否则涂成空位后会把过道两侧的座位错误地配成同桌。
+function collectRowSeatGroups(r) {
+  const groups = [];
+  let pair = [];
+  for (let c = 0; c < state.cols; c++) {
+    if (state.grid[r][c] === 'gap') {
+      if (pair.length) { groups.push(pair); pair = []; }
+    } else if (state.grid[r][c] === 'seat') {
+      pair.push(c);
+      if (pair.length === 2) { groups.push(pair); pair = []; }
+    }
+  }
+  if (pair.length) groups.push(pair);
+  return groups;
+}
+
+// 按行优先收集所有座位「同桌组」，每个坐标是 [row, col]
 function collectSeatGroups() {
   const groups = [];
   for (let r = 0; r < state.rows; r++) {
-    let pair = [];
-    for (let c = 0; c < state.cols; c++) {
-      if (state.grid[r][c] === 'seat') {
-        pair.push([r, c]);
-        if (pair.length === 2) { groups.push(pair); pair = []; }
-      }
+    for (const cols of collectRowSeatGroups(r)) {
+      groups.push(cols.map((c) => [r, c]));
     }
-    if (pair.length) groups.push(pair);
   }
   return groups;
 }
@@ -290,50 +302,66 @@ function buildStudentGroups() {
     groups.push({ seats: [leftover.pop()], sameSex: false });
   }
 
-  // 随机化：组顺序与组内顺序都打乱
-  shuffle(groups);
-  for (const g of groups) shuffle(g.seats);
-  return groups;
+  // 随机化：组顺序与组内顺序都打乱（shuffle 返回新数组，必须接住返回值）
+  const shuffledGroups = shuffle(groups);
+  for (const g of shuffledGroups) g.seats = shuffle(g.seats);
+  return shuffledGroups;
 }
 
-// 将配对结果填入座位：返回 { assigned, sameSexKeys }
+// 将配对结果填入座位。
+// 有空位时每张桌子的容量可能是 1 或 2：先把完整的两人组放进双人桌，
+// 多出来的两人组拆开坐单人桌，保证不会因为课桌容量不同而漏掉学生。
 function assignSeats() {
-  const seatGroups = collectSeatGroups();
+  const seatGroups = shuffle(collectSeatGroups());
+  const doubleDesks = seatGroups.filter((g) => g.length === 2);
+  const singleDesks = seatGroups.filter((g) => g.length === 1);
   const studentGroups = buildStudentGroups();
   const assigned = new Map();
-  const sameSexKeys = new Set();
-  const n = Math.min(seatGroups.length, studentGroups.length);
-  for (let i = 0; i < n; i++) {
-    const sg = seatGroups[i];
-    const g = studentGroups[i];
-    for (let j = 0; j < g.seats.length && j < sg.length; j++) {
-      const [r, c] = sg[j];
-      assigned.set(r + ',' + c, g.seats[j]);
-      if (g.sameSex) sameSexKeys.add(r + ',' + c);
+
+  let deskIndex = 0;
+  const overflowNames = [];
+  for (const g of studentGroups) {
+    if (g.seats.length === 2 && deskIndex < doubleDesks.length) {
+      const desk = doubleDesks[deskIndex++];
+      assigned.set(desk[0][0] + ',' + desk[0][1], g.seats[0]);
+      assigned.set(desk[1][0] + ',' + desk[1][1], g.seats[1]);
+    } else {
+      overflowNames.push(...g.seats);
     }
   }
-  return { assigned, sameSexKeys };
+
+  // 尚未使用的双人桌和单人桌都可以接收剩下的单个学生。
+  const freeSeats = [];
+  for (; deskIndex < doubleDesks.length; deskIndex++) {
+    for (const [r, c] of doubleDesks[deskIndex]) freeSeats.push([r, c]);
+  }
+  for (const g of singleDesks) freeSeats.push(g[0]);
+  const singleStudents = shuffle(overflowNames);
+
+  const free = shuffle(freeSeats);
+  const n = Math.min(singleStudents.length, free.length);
+  for (let i = 0; i < n; i++) {
+    const [r, c] = free[i];
+    assigned.set(r + ',' + c, singleStudents[i]);
+  }
+  return { assigned };
 }
 
 // 按当前同桌关系重算同性标记（调换后使用）
 function recomputeSameSex() {
   const set = new Set();
   for (let r = 0; r < state.rows; r++) {
-    let pair = [];
-    for (let c = 0; c < state.cols; c++) {
-      if (state.grid[r][c] === 'seat') {
-        pair.push([r, c]);
-        if (pair.length === 2) {
-          const n1 = state.assigned.get(pair[0][0] + ',' + pair[0][1]);
-          const n2 = state.assigned.get(pair[1][0] + ',' + pair[1][1]);
-          const g1 = n1 ? state.genderMap[n1] : null;
-          const g2 = n2 ? state.genderMap[n2] : null;
-          if (g1 && g2 && g1 === g2) {
-            set.add(pair[0][0] + ',' + pair[0][1]);
-            set.add(pair[1][0] + ',' + pair[1][1]);
-          }
-          pair = [];
-        }
+    for (const cols of collectRowSeatGroups(r)) {
+      if (cols.length !== 2) continue;
+      const k1 = r + ',' + cols[0];
+      const k2 = r + ',' + cols[1];
+      const n1 = state.assigned.get(k1);
+      const n2 = state.assigned.get(k2);
+      const g1 = n1 ? state.genderMap[n1] : null;
+      const g2 = n2 ? state.genderMap[n2] : null;
+      if (g1 && g2 && g1 === g2) {
+        set.add(k1);
+        set.add(k2);
       }
     }
   }
@@ -384,7 +412,15 @@ function prepareAnimCells(assigned, sameSexKeys) {
 // 填充名字到格子（含同性同桌标注）
 function fillCell(cell, name, same, withAnim) {
   cell.className = 'seat-cell type-seat filled' + (same ? ' same' : '') + (withAnim ? ' flip' : '');
-  cell.innerHTML = name + (same ? '<span class="same-tag">同</span>' : '');
+  // 姓名来自手动输入 / 导入，不能拼接进 innerHTML。
+  cell.innerHTML = '';
+  cell.textContent = name;
+  if (same) {
+    const tag = document.createElement('span');
+    tag.className = 'same-tag';
+    tag.textContent = '同';
+    cell.appendChild(tag);
+  }
 }
 
 // 无动画渲染当前分配结果（轮换/调换/导入/恢复后使用）
@@ -421,11 +457,18 @@ function startAssign() {
   }
   state.names = names;
   state.genderMap = {};
-  for (const p of names) state.genderMap[p.name] = p.gender;
+  for (const p of names) {
+    // 重名且性别标注不一致时无法确定对应关系，按未知处理，避免误标。
+    if (Object.prototype.hasOwnProperty.call(state.genderMap, p.name) && state.genderMap[p.name] !== p.gender) {
+      state.genderMap[p.name] = '';
+    } else {
+      state.genderMap[p.name] = p.gender;
+    }
+  }
 
-  const { assigned, sameSexKeys } = assignSeats();
+  const { assigned } = assignSeats();
   state.assigned = assigned;
-  state.sameSexKeys = sameSexKeys;
+  state.sameSexKeys = recomputeSameSex();
 
   const animCells = prepareAnimCells(state.assigned, state.sameSexKeys);
   if (animCells.length === 0) { finishAssign(); return; }
@@ -520,69 +563,45 @@ function updateStatus() {
 
 /* ---------------- 日常换座（轮换） ---------------- */
 
-// 向左横移：小组（同桌）整体循环左移一组，最左组回到最右
-function shiftGroupsLeft() {
+// 一行内的横向循环移动：按整行座位顺序旋转一个「同桌宽度」。
+// 标准双人桌时等价于整组循环横移；遇到单双人桌混排（如行内空位）时
+// 也能保留每一个已分配的学生，不会因为组长度不同而丢名字。
+function shiftGroups(direction) {
   if (!state.filled || !state.assigned) return;
   for (let r = 0; r < state.rows; r++) {
-    const groups = [];
-    let pair = [];
-    for (let c = 0; c < state.cols; c++) {
-      if (state.grid[r][c] === 'seat') {
-        pair.push(c);
-        if (pair.length === 2) { groups.push(pair); pair = []; }
-      }
-    }
-    if (pair.length) groups.push(pair);
+    const groups = collectRowSeatGroups(r);
     if (groups.length <= 1) continue;
-
-    const names = groups.map((cols) => cols.map((c) => state.assigned.get(r + ',' + c) || null));
-    const shifted = names.map((_, i) => names[(i + 1) % names.length]);
-    for (let i = 0; i < groups.length; i++) {
-      groups[i].forEach((c, j) => {
-        const key = r + ',' + c;
-        const nm = shifted[i][j];
-        if (nm) state.assigned.set(key, nm); else state.assigned.delete(key);
-      });
-    }
+    const seats = groups.flat();
+    const names = seats.map((c) => state.assigned.get(r + ',' + c) || null);
+    const width = Math.max(...groups.map((g) => g.length));
+    const offset = direction === 'left' ? width : (seats.length - (width % seats.length)) % seats.length;
+    seats.forEach((c, i) => {
+      const nm = names[(i + offset) % names.length];
+      const key = r + ',' + c;
+      if (nm) state.assigned.set(key, nm); else state.assigned.delete(key);
+    });
   }
   state.sameSexKeys = recomputeSameSex(); // 轮换后重算同性同桌标注
   renderAssigned();
   updateStatus();
 }
 
-// 向右横移：小组（同桌）整体循环右移一组，最右组回到最左
-function shiftGroupsRight() {
-  if (!state.filled || !state.assigned) return;
-  for (let r = 0; r < state.rows; r++) {
-    const groups = [];
-    let pair = [];
-    for (let c = 0; c < state.cols; c++) {
-      if (state.grid[r][c] === 'seat') {
-        pair.push(c);
-        if (pair.length === 2) { groups.push(pair); pair = []; }
-      }
-    }
-    if (pair.length) groups.push(pair);
-    if (groups.length <= 1) continue;
+// 向左横移：小组（同桌）整体循环左移一组，最左组回到最右
+function shiftGroupsLeft() { shiftGroups('left'); }
 
-    const names = groups.map((cols) => cols.map((c) => state.assigned.get(r + ',' + c) || null));
-    const shifted = names.map((_, i) => names[(i - 1 + names.length) % names.length]);
-    for (let i = 0; i < groups.length; i++) {
-      groups[i].forEach((c, j) => {
-        const key = r + ',' + c;
-        const nm = shifted[i][j];
-        if (nm) state.assigned.set(key, nm); else state.assigned.delete(key);
-      });
-    }
-  }
-  state.sameSexKeys = recomputeSameSex(); // 轮换后重算同性同桌标注
-  renderAssigned();
-  updateStatus();
+// 向右横移：小组（同桌）整体循环右移一组，最右组回到最左
+function shiftGroupsRight() { shiftGroups('right'); }
+
+// 整行移动要求每一排的可用座位位置完全一致，否则按列搬名字会产生
+// 写入空位格、残留旧名字或丢掉学生的问题。此时拒绝操作并提示，不动数据。
+function hasUniformSeatLayout() {
+  return state.grid.every((row) => row.every((t, c) => (t === 'seat') === (state.grid[0][c] === 'seat')));
 }
 
 // 向后移：整行循环后移一行，最后一行回到第一行
 function shiftRowsBack() {
   if (!state.filled || !state.assigned) return;
+  if (!hasUniformSeatLayout()) { alert('各排座位布局不一致（空位位置不同），无法整行移动；请先恢复相同的座位布局，或使用横向移动 / 手动调换。'); return; }
   const rowData = [];
   for (let r = 0; r < state.rows; r++) {
     const cells = [];
@@ -608,6 +627,7 @@ function shiftRowsBack() {
 // 向前移：整行循环前移一行，第一行回到最后一行
 function shiftRowsForward() {
   if (!state.filled || !state.assigned) return;
+  if (!hasUniformSeatLayout()) { alert('各排座位布局不一致（空位位置不同），无法整行移动；请先恢复相同的座位布局，或使用横向移动 / 手动调换。'); return; }
   const rowData = [];
   for (let r = 0; r < state.rows; r++) {
     const cells = [];

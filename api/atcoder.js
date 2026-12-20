@@ -5,7 +5,8 @@ export default async function handler(req, res) {
     const r = await fetch("https://atcoder.jp/users/HACKER_ljp_/history/json");
     if (!r.ok) return res.status(502).json({ error: "AtCoder fetch failed" });
     const history = await r.json();
-    const last = history[history.length - 1];
+    const last = Array.isArray(history) ? history[history.length - 1] : null;
+    if (!last) return res.status(502).json({ error: "AtCoder history is empty" });
     res.status(200).json({
       rating: last.NewRating,
       handle: "HACKER_ljp_",

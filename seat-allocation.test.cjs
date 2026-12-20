@@ -141,5 +141,91 @@ test('人调换：点选交换 + 同性重算', () => {
   assert.strictEqual(state.selectedCell, null);
   assert.ok(state.sameSexKeys instanceof Set);
 });
+
+test('空位不会让同桌分组跨过过道', () => {
+  els.nameInput.value = 'a b c d e f';
+  importSeatText('甲 乙 丙 丁 戊 己');
+  // 1 行 6 座：seat seat gap seat seat gap seat seat
+  state.grid[0][3] = 'empty';
+  const groups = collectSeatGroups();
+  assert.deepStrictEqual(groups, [
+    [[0, 0], [0, 1]],
+    [[0, 4]],
+    [[0, 6], [0, 7]]
+  ]);
+});
+
+test('有空位形成单人桌时，所有学生仍能入座', () => {
+  importSeatText(['甲 乙 丙 丁', '戊 己 庚 辛'].join(NL));
+  state.grid[0][1] = 'empty';
+  state.grid[0][4] = 'empty';
+  state.grid[1][4] = 'empty';
+  // 剩余 5 个座位：单人桌 + 单人桌 + 双人桌 + 单人桌
+  els.nameInput.value = '甲（男） 乙（女） 丙（男） 丁（女） 戊（男）';
+  startAssign();
+  skipAnim();
+  assert.strictEqual(seatSlotCount(), 5);
+  assert.strictEqual(state.assigned.size, 5);
+  assert.deepStrictEqual([...state.assigned.values()].sort(), ['丁', '丙', '乙', '戊', '甲'].sort());
+});
+
+test('各排座位布局不一致时拒绝整行移动，不丢失也不重复学生', () => {
+  importSeatText(['甲 乙 丙 丁', '戊 己 庚 辛'].join(NL));
+  state.grid[0][0] = 'empty';
+  els.nameInput.value = '一 二 三 四 五 六 七';
+  startAssign();
+  skipAnim();
+  const before = new Map(state.assigned);
+  assert.strictEqual(hasUniformSeatLayout(), false);
+  alerts.length = 0;
+  shiftRowsForward();
+  assert.strictEqual(alerts.length, 1);
+  assert.match(alerts[0], /布局不一致/);
+  assert.deepStrictEqual([...state.assigned.entries()], [...before.entries()]);
+  shiftRowsBack();
+  assert.strictEqual(alerts.length, 2);
+  assert.deepStrictEqual([...state.assigned.entries()], [...before.entries()]);
+});
+
+test('单双人桌混排时左右横移保留全部学生，反向移动可复原', () => {
+  importSeatText('甲 乙 丙 丁 戊 己');
+  state.grid[0][7] = 'empty';
+  els.nameInput.value = '一 二 三 四 五';
+  startAssign();
+  skipAnim();
+  const before = new Map(state.assigned);
+  assert.strictEqual(seatSlotCount(), 5);
+  shiftGroupsLeft();
+  assert.strictEqual(state.assigned.size, 5);
+  assert.deepStrictEqual([...state.assigned.values()].sort(), [...before.values()].sort());
+  for (const key of state.assigned.keys()) {
+    const [r, c] = key.split(',').map(Number);
+    assert.strictEqual(state.grid[r][c], 'seat');
+  }
+  shiftGroupsRight();
+  assert.deepStrictEqual([...state.assigned.entries()].sort(), [...before.entries()].sort());
+});
+
+test('配对组顺序和组内顺序会真正洗牌', () => {
+  const originalRandom = Math.random;
+  try {
+    Math.random = () => 0;
+    els.nameInput.value = '甲（男） 乙（男） 丙（男） 丁（女） 戊（女） 己（女）';
+    state.names = parseNames();
+    const groups = buildStudentGroups();
+    assert.deepStrictEqual(groups.map(g => g.seats), [['己', '丙'], ['戊', '乙'], ['丁', '甲']]);
+  } finally {
+    Math.random = originalRandom;
+  }
+});
+
+test('姓名通过 textContent 写入，不把 HTML 当作标记解析', () => {
+  els.nameInput.value = '<b>x</b>（男） 普通同学（女）';
+  startAssign();
+  skipAnim();
+  assert.ok([...state.assigned.values()].includes('<b>x</b>'));
+  assert.ok(els.seatGrid.children.every(c => c.innerHTML.indexOf('<b>') === -1));
+  assert.ok(els.seatGrid.children.some(c => c.textContent === '<b>x</b>'));
+});
 `;
 eval(code + testBody);
