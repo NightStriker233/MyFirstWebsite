@@ -77,10 +77,12 @@ npx vercel dev
 
 ### 静态资源缓存
 
-页面里的本地 JS / CSS 地址带有 `?v=…` 版本号，`vercel.json` 也将它们的
-`Cache-Control` 设为 `public, max-age=0, must-revalidate`。这样更新脚本后，浏览器会先校验
-HTML 和静态资源，不会出现“新 HTML 配旧脚本”导致后续工具初始化中断的问题。以后修改这些
-本地资源时，请同步更新 HTML 中的 `?v=` 版本号。
+页面里的本地 JS / CSS 地址带有 `?v=…` 版本号，用来避免浏览器把旧脚本和新 HTML 混用。
+`vercel.json` 也为这些资源配置了 `public, max-age=0, must-revalidate`，但当前站点经
+Cloudflare 代理时，线上 JS / CSS 的 `Cache-Control` 仍会被 Cloudflare 改写为
+`public, max-age=14400, must-revalidate`。因此**修改本地资源时请同步更新 HTML 中的 `?v=` 版本号**；
+如果希望以后不必手动改版本号，可以在 Cloudflare 控制台把 Browser Cache TTL 设为
+`Respect Existing Headers`，或添加缓存规则让 `*.js` / `*.css` 遵循源站的重新验证头。
 
 ## 测试
 
