@@ -15,6 +15,10 @@ test('homepage copy removals and the shortened introduction match the request', 
   assert.ok(html.includes('<p class="intro-text">来自大连的高一学生，也是一名 OIer。</p>'));
   assert.ok(!html.includes('你好！我是来自大连'));
   assert.ok(html.includes('<h1 class="hero-title">NightStriker</h1>'));
+  assert.ok(!html.includes('关于我 ↓'), 'hero “关于我” jump text should be removed');
+  assert.ok(!html.includes('class="hero-cta"') && !html.includes('class="text-link"'));
+  const css = read('style.css');
+  assert.ok(!css.includes('.hero-cta') && !css.includes('.text-link'));
 });
 
 test('seat allocation inputs no longer have placeholder prompts', () => {

@@ -142,28 +142,10 @@ a { color: inherit; }
   line-height: 1.15;
   letter-spacing: 0.01em;
   color: var(--ink);
-  margin-bottom: 22px;
+  margin-bottom: 56px;
 }
 
 .gradient-text { color: var(--ink); }
-
-.hero-cta { margin-bottom: 56px; }
-
-/* 手写感的下划线链接 */
-.text-link {
-  display: inline-block;
-  font-family: var(--kai);
-  font-size: 1rem;
-  color: var(--ink);
-  text-decoration: none;
-  padding-bottom: 2px;
-  background-image: var(--hand-rule);
-  background-repeat: repeat-x;
-  background-position: left bottom;
-  transition: color 0.15s;
-}
-
-.text-link:hover { color: var(--accent); }
 
 .hero-divider {
   width: 100%;
@@ -1308,8 +1290,7 @@ input[type="checkbox"] {
   .nav-links a { font-size: 0.88rem; }
 
   .hero { padding: 60px 0 48px; }
-  .hero-title { font-size: 2.5rem; }
-  .hero-cta { margin-bottom: 40px; }
+  .hero-title { font-size: 2.5rem; margin-bottom: 40px; }
 
   .about-section { padding-top: 48px; }
   .section-header h2 { font-size: 1.25rem; }
